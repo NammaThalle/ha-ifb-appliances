@@ -100,6 +100,11 @@ class IfbCloudClient:
         return self._token
 
     @property
+    def cloud_token(self) -> Optional[str]:
+        """Return the IFB IoT cloud Bearer token."""
+        return self._cloud_token
+
+    @property
     def user_id(self) -> Optional[str]:
         """Return the active user identifier."""
         return self._user_id
@@ -155,8 +160,8 @@ class IfbCloudClient:
             clean_phone = clean_phone[2:]
 
         query = """
-        mutation SendLoginOtp($mobileNumber: String!) {
-          sendLoginOtp(mobileNumber: $mobileNumber) {
+        mutation SendAppOtp($input: sendAppOtpInput!) {
+          sendAppOtp(input: $input) {
             status
             message
           }
@@ -165,7 +170,10 @@ class IfbCloudClient:
         payload = {
             "query": query,
             "variables": {
-                "mobileNumber": clean_phone,
+                "input": {
+                    "callingCode": calling_code,
+                    "userName": clean_phone,
+                }
             },
         }
         headers = {
@@ -178,9 +186,10 @@ class IfbCloudClient:
                 GRAPHQL_AUTH_URL,
                 json=payload,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=15),
+                timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
                 data = await resp.json()
+                _LOGGER.debug("[IFB Client] sendAppOtp response: %s", data)
                 if resp.status != 200:
                     raise IfbAuthError(f"OTP request failed with HTTP {resp.status}")
 
@@ -189,7 +198,7 @@ class IfbCloudClient:
                     err_msg = errors[0].get("message") if isinstance(errors, list) and errors else "Unknown error"
                     raise IfbAuthError(f"OTP request failed: {err_msg}")
 
-                result = data.get("data", {}).get("sendLoginOtp") or {}
+                result = (data.get("data") or {}).get("sendAppOtp") or {}
                 if not result.get("status"):
                     raise IfbAuthError(result.get("message") or "Failed to send OTP")
                 return result
@@ -217,47 +226,78 @@ class IfbCloudClient:
             "User-Agent": "Mozilla/5.0 (iPhone; CPU OS 18_0 like Mac OS X)",
         }
 
+        import base64
+        import hashlib
+        import secrets
+
+        verifier = secrets.token_urlsafe(32)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
         # Try verifyAppOtp first to get both token and cloudData (AWS token)
-        app_query = f"""mutation {{
-          verifyAppOtp(input: {{
-            callingCode: "{calling_code}",
-            userName: "{clean_phone}",
-            otp: "{otp_str}"
-          }}) {{
+        app_query = """
+        mutation VerifyAppOtp($input: AppVerifyOtpInput!) {
+          verifyAppOtp(input: $input) {
             status
             message
             token
             cloudData
-          }}
-        }}"""
-        app_payload = {"query": app_query}
+            userStatus
+          }
+        }
+        """
+        app_payload = {
+            "query": app_query,
+            "variables": {
+                "input": {
+                    "callingCode": calling_code,
+                    "userName": clean_phone,
+                    "otp": otp_str,
+                    "baseVersion": "2.0.29",
+                    "codeChallenge": challenge,
+                    "codeChallengeMethod": "S256",
+                }
+            },
+        }
 
         token = None
         cloud_token = None
+        cloud_user_id = None
         try:
             async with session.post(
                 GRAPHQL_AUTH_URL,
                 json=app_payload,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=15),
+                timeout=aiohttp.ClientTimeout(total=120),
             ) as app_resp:
                 app_data = await app_resp.json()
-                app_result = app_data.get("data", {}).get("verifyAppOtp") or {}
+                _LOGGER.debug("[IFB Client] verifyAppOtp response: %s", app_data)
+                app_result = (app_data.get("data") or {}).get("verifyAppOtp") or {}
                 token = app_result.get("token")
                 raw_cloud = app_result.get("cloudData")
                 if raw_cloud:
                     try:
                         parsed_cloud = json.loads(raw_cloud) if isinstance(raw_cloud, str) else raw_cloud
                         cloud_token = (
-                            parsed_cloud.get("data", {}).get("token", {}).get("token")
+                            (parsed_cloud.get("data") or {}).get("token", {}).get("token")
                             or parsed_cloud.get("token", {}).get("token")
                             or parsed_cloud.get("token")
+                        )
+                        cloud_user_id = (
+                            (parsed_cloud.get("data") or {}).get("user", {}).get("id")
+                            or (parsed_cloud.get("data") or {}).get("user", {}).get("_id")
                         )
                     except Exception as parse_err:
                         _LOGGER.debug("Could not parse cloudData JSON: %s", parse_err)
 
+                # If Adobe Edge Graph itself returned a gateway timeout, surface as connection error
+                app_errors = app_data.get("errors") or []
+                if not token and not cloud_token and any(
+                    "timeout" in str(e.get("message", "")).lower() for e in app_errors if isinstance(e, dict)
+                ):
+                    raise IfbConnectionError(app_errors[0].get("message", "Request Timeout"))
+
                 # Fallback to verifyOtpAndLogin if verifyAppOtp didn't yield token
-                if not token:
+                if not token and not cloud_token:
                     login_query = """
                     mutation VerifyOtpAndLogin($input: verifyOtpInput!) {
                       verifyOtpAndLogin(input: $input) {
@@ -281,20 +321,22 @@ class IfbCloudClient:
                         GRAPHQL_AUTH_URL,
                         json=login_payload,
                         headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=15),
+                        timeout=aiohttp.ClientTimeout(total=30),
                     ) as resp:
                         data = await resp.json()
-                        result = data.get("data", {}).get("verifyOtpAndLogin") or {}
+                        result = (data.get("data") or {}).get("verifyOtpAndLogin") or {}
                         token = result.get("token")
                         if not token:
                             err_list = app_data.get("errors") or data.get("errors") or []
                             msg = err_list[0].get("message") if err_list else "Invalid or expired OTP"
                             raise IfbAuthError(msg)
 
-            self._token = str(token)
             if cloud_token:
                 self._cloud_token = str(cloud_token)
-            self._user_id = clean_phone
+                self._token = str(cloud_token)
+            else:
+                self._token = str(token)
+            self._user_id = str(cloud_user_id) if cloud_user_id else clean_phone
             return {
                 "token": self._token,
                 "cloudToken": self._cloud_token,
@@ -369,14 +411,15 @@ class IfbCloudClient:
         Using this UUID as the MQTT client_id avoids colliding with the
         washer's own connection (which uses the MAC as its client_id).
         """
-        if not self._token:
+        auth_token = self._cloud_token or self._token
+        if not auth_token:
             return None
         try:
             session = await self._get_session()
             url = f"{self._base_url}/{ENDPOINT_GET_MQTT_CLIENT}"
             headers = {
                 **DEFAULT_HEADERS,
-                "Authorization": f"Bearer {self._token}",
+                "Authorization": f"Bearer {auth_token}",
             }
             async with session.post(
                 url,
@@ -404,14 +447,15 @@ class IfbCloudClient:
 
     async def _post_api(self, endpoint: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Send authenticated POST request to API v4."""
-        if not self._token:
+        auth_token = self._cloud_token or self._token
+        if not auth_token:
             raise IfbAuthError("Missing Bearer authorization token. Please login first.")
 
         session = await self._get_session()
         url = f"{self._base_url}/{endpoint}"
         headers = {
             **DEFAULT_HEADERS,
-            "Authorization": f"Bearer {self._token}",
+            "Authorization": f"Bearer {auth_token}",
         }
 
         body = payload or {}
@@ -471,6 +515,8 @@ class IfbCloudClient:
                             if dev.serial_number:
                                 self._device_serials[dev.mac] = dev.serial_number
                             device_list.append(dev)
+        except IfbAuthError:
+            raise
         except Exception as err:
             _LOGGER.debug("device/all API error: %s", err)
 
@@ -763,6 +809,8 @@ class IfbCloudClient:
                     if clean_mac in self._latest_telemetry and self._latest_telemetry[clean_mac].is_running and (now - self._latest_telemetry_time.get(clean_mac, 0) < 600.0):
                         return self._latest_telemetry[clean_mac]
                     return rest_progress
+        except IfbAuthError:
+            raise
         except Exception as err:
             _LOGGER.debug("device/smart/progress query error for %s: %s", clean_mac, err)
 
@@ -937,6 +985,9 @@ class IfbCloudClient:
                     client.disconnect()
 
                     if not connected[0] or not published[0]:
+                        rc_str = str(conn_rc[0])
+                        if "Not authorized" in rc_str or conn_rc[0] in (4, 5, 134, 135):
+                            raise IfbAuthError(f"MQTT authentication failed on {host}:{port}: {rc_str}")
                         last_err = f"Failed to publish on {host}:{port}: conn_rc={conn_rc[0]}"
                         continue
 
@@ -947,6 +998,8 @@ class IfbCloudClient:
                         "bytes": total_bytes,
                         "frames": len(frames),
                     }
+                except IfbAuthError:
+                    raise
                 except Exception as ex:
                     last_err = str(ex)
                     _LOGGER.warning("MQTT transmission error on %s:%s: %s", host, port, ex)
