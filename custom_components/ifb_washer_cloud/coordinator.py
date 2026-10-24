@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Dict, Optional
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -17,11 +18,11 @@ from .const import (
 
 # Support both bundled and top-level imports
 try:
-    from .ifb_cloud.client import IfbCloudClient, IfbError
+    from .ifb_cloud.client import IfbAuthError, IfbCloudClient, IfbError
     from .ifb_cloud.const import MachineState
     from .ifb_cloud.models import IfbCycleProgress, IfbDevice
 except ImportError:
-    from ifb_cloud.client import IfbCloudClient, IfbError
+    from ifb_cloud.client import IfbAuthError, IfbCloudClient, IfbError
     from ifb_cloud.const import MachineState
     from ifb_cloud.models import IfbCycleProgress, IfbDevice
 
@@ -62,6 +63,8 @@ class IfbWasherCoordinator(DataUpdateCoordinator[Dict[str, IfbCycleProgress]]):
         for mac, device in self.devices.items():
             try:
                 progress = await self.client.get_device_progress(mac, serial=device.serial_number)
+            except IfbAuthError as err:
+                raise ConfigEntryAuthFailed(f"IFB Cloud authentication expired: {err}") from err
             except Exception as err:
                 _LOGGER.debug("Could not fetch progress for device %s: %s", mac, err)
                 progress = IfbCycleProgress(mac=mac, is_running=False, state=MachineState.STANDBY)

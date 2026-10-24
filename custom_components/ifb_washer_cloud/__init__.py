@@ -7,6 +7,7 @@ from typing import Dict
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -30,10 +31,10 @@ from .const import (
 from .coordinator import IfbWasherCoordinator
 
 try:
-    from .ifb_cloud.client import IfbCloudClient
+    from .ifb_cloud.client import IfbAuthError, IfbCloudClient
     from .ifb_cloud.models import IfbDevice
 except ImportError:
-    from ifb_cloud.client import IfbCloudClient
+    from ifb_cloud.client import IfbAuthError, IfbCloudClient
     from ifb_cloud.models import IfbDevice
 
 _LOGGER = logging.getLogger(__name__)
@@ -79,11 +80,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     fallback_mac = entry.data.get(CONF_MAC) or entry.options.get(CONF_MAC)
     fallback_name = entry.data.get(CONF_DEVICE_NAME) or entry.options.get(CONF_DEVICE_NAME)
     fallback_serial = entry.data.get("serial")
-    device_list = await client.get_all_devices(
-        fallback_mac=fallback_mac,
-        fallback_name=fallback_name,
-        fallback_serial=fallback_serial,
-    )
+    try:
+        device_list = await client.get_all_devices(
+            fallback_mac=fallback_mac,
+            fallback_name=fallback_name,
+            fallback_serial=fallback_serial,
+        )
+    except IfbAuthError as err:
+        raise ConfigEntryAuthFailed(f"IFB Cloud authentication expired: {err}") from err
     devices: Dict[str, IfbDevice] = {d.mac: d for d in device_list}
 
     initial_settings: Dict[str, Dict[str, int]] = {}
