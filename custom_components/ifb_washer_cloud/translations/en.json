@@ -27,6 +27,17 @@
           "mac": "Washer MAC Address (e.g. 48:9D:31:XX:XX:XX)",
           "device_name": "Appliance Friendly Name"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate IFB Cloud",
+        "description": "Your IFB Cloud session for {phone} has expired. Please re-authenticate to refresh your access token.",
+        "data": {
+          "auth_type": "Authentication Method",
+          "phone": "Mobile Number",
+          "calling_code": "Country Calling Code (e.g. +91)",
+          "password": "Password (Optional)",
+          "token": "Direct Bearer Auth Token (Optional)"
+        }
       }
     },
     "error": {
@@ -40,7 +51,8 @@
       "unknown": "Unexpected error occurred during authentication."
     },
     "abort": {
-      "already_configured": "This IFB Cloud account is already configured."
+      "already_configured": "This IFB Cloud account is already configured.",
+      "reauth_successful": "Re-authentication was successful."
     }
   },
   "options": {
