@@ -102,8 +102,20 @@ if "homeassistant" not in sys.modules:
     mock_diagnostics = MagicMock()
     mock_diagnostics.async_redact_data = mock_async_redact_data
 
+    mock_exceptions = MagicMock()
+
+    class MockConfigEntryAuthFailed(Exception):
+        pass
+
+    class MockHomeAssistantError(Exception):
+        pass
+
+    mock_exceptions.ConfigEntryAuthFailed = MockConfigEntryAuthFailed
+    mock_exceptions.HomeAssistantError = MockHomeAssistantError
+
     sys.modules["homeassistant"] = mock_ha
     sys.modules["homeassistant.core"] = mock_ha_core
+    sys.modules["homeassistant.exceptions"] = mock_exceptions
     sys.modules["homeassistant.config_entries"] = mock_ha_config_entries
     sys.modules["homeassistant.helpers"] = mock_ha_helpers
     sys.modules["homeassistant.helpers.aiohttp_client"] = mock_ha_aiohttp
@@ -116,6 +128,7 @@ if "homeassistant" not in sys.modules:
     sys.modules["homeassistant.components.diagnostics"] = mock_diagnostics
 
     mock_ha.core = mock_ha_core
+    mock_ha.exceptions = mock_exceptions
     mock_ha.config_entries = mock_ha_config_entries
     mock_ha.helpers = mock_ha_helpers
     mock_ha.components = sys.modules["homeassistant.components"]

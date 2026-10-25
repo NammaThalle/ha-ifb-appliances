@@ -41,7 +41,7 @@ class TestIfbCloudClient(unittest.IsolatedAsyncioTestCase):
         mock_response.status = 200
         mock_response.json = AsyncMock(return_value={
             "data": {
-                "sendLoginOtp": {
+                "sendAppOtp": {
                     "status": True,
                     "message": "OTP sent successfully"
                 }
