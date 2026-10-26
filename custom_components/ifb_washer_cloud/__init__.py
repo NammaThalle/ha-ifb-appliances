@@ -14,8 +14,10 @@ from .const import (
     CONF_CALLING_CODE,
     CONF_DEVICE_NAME,
     CONF_MAC,
+    CONF_OAUTH_CLIENT_ID,
     CONF_PASSWORD,
     CONF_PHONE,
+    CONF_REFRESH_TOKEN,
     CONF_TOKEN,
     CONF_USER_ID,
     CONF_MQTT_CLIENT_ID,
@@ -46,11 +48,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     token = entry.data.get(CONF_TOKEN)
     user_id = entry.data.get(CONF_USER_ID)
     cloud_token = entry.data.get("cloud_token")
+    refresh_token = entry.data.get(CONF_REFRESH_TOKEN)
+    oauth_client_id = entry.data.get(CONF_OAUTH_CLIENT_ID)
     mqtt_client_id = entry.options.get(CONF_MQTT_CLIENT_ID) or entry.data.get(CONF_MQTT_CLIENT_ID)
+
+    def _on_token_update(new_token: str, new_refresh_token: str | None) -> None:
+        updated_data = {
+            **entry.data,
+            CONF_TOKEN: new_token,
+            "cloud_token": new_token,
+        }
+        if new_refresh_token:
+            updated_data[CONF_REFRESH_TOKEN] = new_refresh_token
+        hass.config_entries.async_update_entry(entry, data=updated_data)
 
     client = IfbCloudClient(
         token=token,
         cloud_token=cloud_token,
+        refresh_token=refresh_token,
+        oauth_client_id=oauth_client_id,
+        token_update_callback=_on_token_update,
         mqtt_client_id=mqtt_client_id,
         user_id=user_id,
         session=session,
