@@ -41,7 +41,7 @@ class TestIfbCloudClient(unittest.IsolatedAsyncioTestCase):
         mock_response.status = 200
         mock_response.json = AsyncMock(return_value={
             "data": {
-                "sendLoginOtp": {
+                "sendAppOtp": {
                     "status": True,
                     "message": "OTP sent successfully"
                 }
@@ -70,6 +70,102 @@ class TestIfbCloudClient(unittest.IsolatedAsyncioTestCase):
         res = await self.client.verify_otp("9876543210", "1234")
         self.assertEqual(self.client.token, "new_mock_token_abc")
         self.assertEqual(res.get("token"), "new_mock_token_abc")
+
+    async def test_request_otp_mcprod_rest_success(self):
+        """Verify request_otp handles OAuth1 mcprod REST array response."""
+        mock_response = MagicMock()
+        mock_response.status = 200
+        mock_response.json = AsyncMock(return_value=[
+            {"status": "success", "message": "An OTP has been sent to your Mobile"}
+        ])
+        self.mock_session.post = MagicMock(return_value=AsyncMock(__aenter__=AsyncMock(return_value=mock_response)))
+
+        res = await self.client.request_otp("9876543210")
+        self.assertTrue(res.get("status"))
+        call_kwargs = self.mock_session.post.call_args.kwargs
+        self.assertIn("OAuth ", call_kwargs["headers"]["Authorization"])
+        self.assertIn("HMAC-SHA256", call_kwargs["headers"]["Authorization"])
+
+    async def test_verify_otp_pkce_exchange_success(self):
+        """Verify verify_otp extracts PKCE code and exchanges it for access + refresh tokens."""
+        otp_resp = MagicMock()
+        otp_resp.status = 200
+        otp_resp.json = AsyncMock(return_value=[{
+            "customer_id": "968544",
+            "mobile": "9876543210",
+            "status": "success",
+            "cloud_data": {
+                "status": True,
+                "statusCode": 200,
+                "data": {"code": "auth_code_123", "client_id": "aK9uNoA8QS"},
+            },
+        }])
+
+        token_resp = MagicMock()
+        token_resp.status = 200
+        token_resp.json = AsyncMock(return_value={
+            "status": True,
+            "statusCode": 200,
+            "data": {
+                "access_token": "iot_access_jwt",
+                "refresh_token": "iot_refresh_tok_1",
+                "expires_at": 1799939030,
+            },
+        })
+
+        self.mock_session.post = MagicMock(side_effect=[
+            AsyncMock(__aenter__=AsyncMock(return_value=otp_resp)),
+            AsyncMock(__aenter__=AsyncMock(return_value=token_resp)),
+        ])
+
+        res = await self.client.verify_otp("9876543210", "153393")
+        self.assertEqual(self.client.cloud_token, "iot_access_jwt")
+        self.assertEqual(self.client.refresh_token, "iot_refresh_tok_1")
+        self.assertEqual(self.client.oauth_client_id, "aK9uNoA8QS")
+        self.assertEqual(res.get("refreshToken"), "iot_refresh_tok_1")
+
+    async def test_post_api_auto_refresh_on_401(self):
+        """Verify _post_api silently refreshes expired token on 401 and retries."""
+        callback_updates = []
+        client = IfbCloudClient(
+            token="expired_tok",
+            cloud_token="expired_tok",
+            refresh_token="refresh_tok_old",
+            oauth_client_id="aK9uNoA8QS",
+            token_update_callback=lambda t, r: callback_updates.append((t, r)),
+            session=self.mock_session,
+        )
+
+        resp_401 = MagicMock()
+        resp_401.status = 401
+
+        resp_refresh = MagicMock()
+        resp_refresh.status = 200
+        resp_refresh.json = AsyncMock(return_value={
+            "status": True,
+            "data": {
+                "access_token": "fresh_iot_jwt",
+                "refresh_token": "refresh_tok_new",
+            },
+        })
+
+        resp_200 = MagicMock()
+        resp_200.status = 200
+        resp_200.text = AsyncMock(return_value='{"status": true, "data": []}')
+        resp_200.json = AsyncMock(return_value={"status": True, "data": []})
+
+        self.mock_session.post = MagicMock(side_effect=[
+            AsyncMock(__aenter__=AsyncMock(return_value=resp_401)),
+            AsyncMock(__aenter__=AsyncMock(return_value=resp_refresh)),
+            AsyncMock(__aenter__=AsyncMock(return_value=resp_200)),
+        ])
+
+        result = await client._post_api("device/all", {})
+        self.assertTrue(result.get("status"))
+        self.assertEqual(client.cloud_token, "fresh_iot_jwt")
+        self.assertEqual(client.refresh_token, "refresh_tok_new")
+        self.assertEqual(callback_updates, [("fresh_iot_jwt", "refresh_tok_new")])
+        await client.close()
 
     async def test_get_all_devices_graphql_catalog(self):
         """Verify get_all_devices correctly parses WiFi products from GraphQL."""

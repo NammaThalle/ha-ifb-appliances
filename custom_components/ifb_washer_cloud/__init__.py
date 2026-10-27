@@ -7,14 +7,17 @@ from typing import Dict
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CONF_CALLING_CODE,
     CONF_DEVICE_NAME,
     CONF_MAC,
+    CONF_OAUTH_CLIENT_ID,
     CONF_PASSWORD,
     CONF_PHONE,
+    CONF_REFRESH_TOKEN,
     CONF_TOKEN,
     CONF_USER_ID,
     CONF_MQTT_CLIENT_ID,
@@ -30,10 +33,10 @@ from .const import (
 from .coordinator import IfbWasherCoordinator
 
 try:
-    from .ifb_cloud.client import IfbCloudClient
+    from .ifb_cloud.client import IfbAuthError, IfbCloudClient
     from .ifb_cloud.models import IfbDevice
 except ImportError:
-    from ifb_cloud.client import IfbCloudClient
+    from ifb_cloud.client import IfbAuthError, IfbCloudClient
     from ifb_cloud.models import IfbDevice
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,11 +48,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     token = entry.data.get(CONF_TOKEN)
     user_id = entry.data.get(CONF_USER_ID)
     cloud_token = entry.data.get("cloud_token")
+    refresh_token = entry.data.get(CONF_REFRESH_TOKEN)
+    oauth_client_id = entry.data.get(CONF_OAUTH_CLIENT_ID)
     mqtt_client_id = entry.options.get(CONF_MQTT_CLIENT_ID) or entry.data.get(CONF_MQTT_CLIENT_ID)
+
+    def _on_token_update(new_token: str, new_refresh_token: str | None) -> None:
+        updated_data = {
+            **entry.data,
+            CONF_TOKEN: new_token,
+            "cloud_token": new_token,
+        }
+        if new_refresh_token:
+            updated_data[CONF_REFRESH_TOKEN] = new_refresh_token
+        hass.config_entries.async_update_entry(entry, data=updated_data)
 
     client = IfbCloudClient(
         token=token,
         cloud_token=cloud_token,
+        refresh_token=refresh_token,
+        oauth_client_id=oauth_client_id,
+        token_update_callback=_on_token_update,
         mqtt_client_id=mqtt_client_id,
         user_id=user_id,
         session=session,
@@ -79,11 +97,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     fallback_mac = entry.data.get(CONF_MAC) or entry.options.get(CONF_MAC)
     fallback_name = entry.data.get(CONF_DEVICE_NAME) or entry.options.get(CONF_DEVICE_NAME)
     fallback_serial = entry.data.get("serial")
-    device_list = await client.get_all_devices(
-        fallback_mac=fallback_mac,
-        fallback_name=fallback_name,
-        fallback_serial=fallback_serial,
-    )
+    try:
+        device_list = await client.get_all_devices(
+            fallback_mac=fallback_mac,
+            fallback_name=fallback_name,
+            fallback_serial=fallback_serial,
+        )
+    except IfbAuthError as err:
+        raise ConfigEntryAuthFailed(f"IFB Cloud authentication expired: {err}") from err
     devices: Dict[str, IfbDevice] = {d.mac: d for d in device_list}
 
     initial_settings: Dict[str, Dict[str, int]] = {}

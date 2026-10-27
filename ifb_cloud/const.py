@@ -7,7 +7,16 @@ API_V5_BASE_URL = "https://myifb.ifbcloud.in/api/v5"
 API_V4_BASE_URL = "https://www.ifbcloud.in:3000/api/v4"
 DEFAULT_BASE_URL = API_V5_BASE_URL
 MAGENTO_BASE_URL = "https://ifbappliances.com/rest/V1"
+MCPROD_REST_BASE_URL = "https://mcprod.ifbappliances.com/rest/V1"
+API_V5_AUTH_TOKEN_URL = f"{API_V5_BASE_URL}/auth/token"
 GRAPHQL_AUTH_URL = "https://edge-graph.adobe.io/api/c966e57b-84c0-4ebb-898a-6e860cf1f906/graphql"
+
+# OAuth 1.0a Consumer/Token credentials for mcprod REST auth (from official MyIFB app)
+OAUTH1_CONSUMER_KEY = "dn91hvp2qsh8ycykh0vnpua9hql6aodl"
+OAUTH1_CONSUMER_SEC = "8tj6e0hpez1dzcybotwkqv6fhjg15q8t"
+OAUTH1_TOKEN_KEY = "p4a1az6icd72iyxxhdm9mianlgmhmwxs"
+OAUTH1_TOKEN_SEC = "7bm1n2rf9l6uco3kk3jc3kxsfxwg013p"
+DEFAULT_OAUTH2_CLIENT_ID = "aK9uNoA8QS"
 
 # MQTT Broker Endpoints
 MQTT_ESP_HOST = "mqttesp.ifbcloud.in"
